@@ -373,11 +373,13 @@ class TelegramListener:
         self._media_dir = Path(data_dir) / "media"
         self._on_ready = on_ready
         self._on_edit = on_edit
+        self._on_delete: OnEdit | None = None   # a processed message deleted in the group (set_on_delete)
         self._client: TelegramClient | None = None
         self._self_id: int | None = None
         self._entities: dict[int, Any] = {}           # peer id -> entity
         self._allowed = set(config.allowed_sender_ids)
         self._timers: dict[DebounceKey, asyncio.Task[None]] = {}   # sleeping debounce timers
+        self._incomplete: set[DebounceKey] = set()   # streams whose pending batch has a message without picture+text
         self._inflight: dict[DebounceKey, int] = {}   # messages still being downloaded/saved
         self._tasks: set[asyncio.Task[Any]] = set()   # running handlers / callbacks
         self._seen: OrderedDict[tuple[int, int], None] = OrderedDict()
@@ -829,7 +831,9 @@ class TelegramListener:
         finally:
             late_edit = self._storing.pop(key, None)
             if trigger:
-                self._debounce_release(dkey)
+                complete = (bool((getattr(message, "message", None) or "").strip())
+                            and image_info(message) is not None and getattr(message, "grouped_id", None) is None)
+                self._debounce_release(dkey, complete=complete)
         await self._persist_last_id(chat_id)
         if late_edit is not None:
             # Arrived while the row was being written: apply it as a normal edit now.
@@ -966,6 +970,10 @@ class TelegramListener:
             log.exception("Could not store the extras of message %s/%s", stored.chat_id, stored.message_id)
 
     # ---- deleted messages ---------------------------------------------------------------
+    def set_on_delete(self, on_delete: OnEdit | None) -> None:
+        """Called with a stored, already processed message that was deleted in the group."""
+        self._on_delete = on_delete
+
     async def handle_deleted(self, chat_id: int, message_ids: list[int]) -> None:
         """Messages were deleted in a source chat. A stored message that was not processed yet is
         closed (it is never executed); when the deleted message is the signal of an open trade the
@@ -993,6 +1001,11 @@ class TelegramListener:
             self._batch_discard(*key)
             log.info("Message %s/%s was deleted before it was processed; closed without action", *key)
             self._deleted_notice(row)
+        elif self._on_delete is not None:
+            try:
+                await self._on_delete(row)
+            except Exception:
+                log.exception("on_delete failed for %s/%s", *key)
         find = getattr(self._db, "find_trade_by_message", None)
         trade = await find(*key) if find is not None else None
         if trade is not None and trade.status in _ACTIVE_TRADE:
@@ -1439,7 +1452,12 @@ class TelegramListener:
         if unpin is not None:
             unpin(chat_id, list(ids))
 
-    def _debounce_release(self, key: DebounceKey) -> None:
+    def _debounce_release(self, key: DebounceKey, complete: bool = False) -> None:
+        """``complete``: the message just stored has both a picture and text and is not part of an album; with
+        ``debounce_complete_sec`` set, the batch is then handed over after that shorter wait. Any other message
+        of the stream (even one still storing) keeps the normal wait."""
+        if not complete:
+            self._incomplete.add(key)
         left = self._inflight.get(key, 1) - 1
         if left > 0:
             self._inflight[key] = left
@@ -1450,10 +1468,14 @@ class TelegramListener:
         old = self._timers.pop(key, None)
         if old is not None:
             old.cancel()
-        self._timers[key] = asyncio.ensure_future(self._fire_later(key))
+        fast = self._config.debounce_complete_sec
+        delay = self._config.debounce_sec
+        if fast is not None and key not in self._incomplete:
+            delay = min(delay, fast)
+        self._timers[key] = asyncio.ensure_future(self._fire_later(key, delay))
 
-    async def _fire_later(self, key: DebounceKey) -> None:
-        await asyncio.sleep(self._config.debounce_sec)
+    async def _fire_later(self, key: DebounceKey, delay: float | None = None) -> None:
+        await asyncio.sleep(self._config.debounce_sec if delay is None else delay)
         await self._ready.wait()         # start-up: held until the engine is ready
         me = asyncio.current_task()
         if self._timers.get(key) is not me:
@@ -1461,6 +1483,7 @@ class TelegramListener:
         # Detach first: messages arriving while on_ready runs start a new timer
         # instead of cancelling a call that may be placing orders.
         del self._timers[key]
+        self._incomplete.discard(key)
         chat_id, topic_id, sender_id = key
         batch = self._batch.pop(key, None)
         if batch is not None and not batch:
