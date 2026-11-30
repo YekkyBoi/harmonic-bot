@@ -187,6 +187,9 @@ class TelegramConfig(_Base):
     max_context_messages: int = 12
     catchup_max_age_sec: int = 120                # on restart, messages missed while offline and younger than this are processed
     topics: list[TopicRoute] = Field(default_factory=list)  # forum groups: follow only these topics; empty = every message
+    # The friend's group copy (/grup): only these source chats are copied (ids as in source_chats); empty = every
+    # source chat. (A second signal group the owner follows for his own account is never copied to the friend.)
+    mirror_chats: list[int] = Field(default_factory=list)
 
 
 class NotifierConfig(_Base):

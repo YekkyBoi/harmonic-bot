@@ -296,8 +296,11 @@ class GroupMirror:
     ROLES = ROLES
     role_of = staticmethod(role_of)
 
-    def __init__(self, db: Any, notifier: Any, listener: Any, data_dir: str, engine: Any = None) -> None:
+    def __init__(self, db: Any, notifier: Any, listener: Any, data_dir: str, engine: Any = None,
+                 chats: Any = None) -> None:
         self._db = db
+        # (telegram.mirror_chats: only these source chats are copied; empty = every one)
+        self._only = {int(c) for c in (chats or ())}
         self._notifier = notifier
         self._listener = listener
         self._engine = engine
@@ -572,6 +575,8 @@ class GroupMirror:
             chat_id, msg_id = getattr(message, "chat_id", None), getattr(message, "id", None)
             if chat_id is None or msg_id is None:
                 return
+            if self._only and chat_id not in self._only:
+                return                                 # (a source chat that is not copied: mirror_chats)
             bot_id = getattr(self._notifier, "bot_user_id", None)
             if bot_id is not None and getattr(message, "sender_id", None) == bot_id:
                 return                                 # the bot's own post: never copied (no echo, ever)

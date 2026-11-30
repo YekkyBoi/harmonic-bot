@@ -123,6 +123,8 @@ CIKIS_TAMAM, CIKIS_GERI_ALINDI, CIKIS_REDDEDILDI, CIKIS_KESILDI = 0, 1, 2, 130
 TICKMILL_DEGISKENI = "COPYTRADER_TICKMILL_TERMINAL"
 # ... and for the owner's Vantage account (``--vantage-terminal``; the search: a Program Files folder named "Vantage...")
 VANTAGE_DEGISKENI = "COPYTRADER_VANTAGE_TERMINAL"
+# ... and for the owner's Essiloss account (``--ess-terminal``; the search: the one other Program Files "Tickmill..." one)
+ESS_DEGISKENI = "COPYTRADER_ESS_TERMINAL"
 
 # "python -m copytrader run" (also the console script "copytrader run"), however it is quoted / spaced.
 BOT_KOMUTU = re.compile(r"""(?:-m\s+copytrader(?:\.__main__)?|[\\/]copytrader(?:\.exe)?["']?)\s+run(?:\s|$)""",
@@ -1083,6 +1085,8 @@ def _secenekler(argv: list[str] | None) -> argparse.Namespace:
                    help="6. adım: Tickmill MT5 terminalinin terminal64.exe yolu (aranmaz); 'yok' = MetaApi'de kal")
     p.add_argument("--vantage-terminal", default=None, dest="vantage_terminal", metavar="YOL",
                    help="6. adım: Vantage MT5 terminalinin terminal64.exe yolu (aranmaz)")
+    p.add_argument("--ess-terminal", default=None, dest="ess_terminal", metavar="YOL",
+                   help="6. adım: Essiloss hesabının Tickmill MT5 terminalinin terminal64.exe yolu (aranmaz)")
     return p.parse_args(argv)
 
 
@@ -1295,6 +1299,8 @@ def main(
         os.environ[TICKMILL_DEGISKENI] = secenek.tickmill_terminal     # read by step 6 (copytrader migrate)
     if secenek.vantage_terminal:
         os.environ[VANTAGE_DEGISKENI] = secenek.vantage_terminal       # read by step 6 (copytrader migrate)
+    if secenek.ess_terminal:
+        os.environ[ESS_DEGISKENI] = secenek.ess_terminal               # read by step 6 (copytrader migrate)
     gunluk = Gunluk()
     hedef = Path(secenek.hedef).expanduser() if secenek.hedef else Path.cwd()
     hedef = Path(os.path.abspath(hedef))

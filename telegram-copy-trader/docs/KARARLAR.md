@@ -40,6 +40,7 @@ Gizli bilgiler (API anahtarları, şifreler, Telegram oturumu, hesap numaraları
 | `tickmill` | Arkadaşın Tickmill hesabı (MT5, yardımcı süreç) | 50 USD | Ayrıntılar aşağıda (bölüm 6). |
 | `fx2` | BEM (MT5, yardımcı süreç) | 1000 USD | Günlük %2,5, açık riskler dahil. no_hedge. Hedef 1,9R (24.11): trader'ın 1,5R ve üstündeki hedefleri 1,9R'a çekilir (R: trader'ın grafiğindeki giriş-stop), daha yakın hedefler aynen kalır; trader +1,5R ve üstündeyken "kapat" derse fx2 kapanmaz, 1,9R'ı ya da stopu bekler, altında (ör. 1R) hemen kapanır; stop taşıma, kısmi kapatma ve /pozkapat eskisi gibi (`tp_at_r: 1.9`, `tp_at_r_from: 1.5`). Tutarlılık kuralı bot tarafından takip edilmez. |
 | `vantage` | Sahibinin kendi Vantage hesabı (MT5, yardımcı süreç, hesap para birimi GBP) | 20 GBP | Gerçek hesap. Günlük zarar freni yok (0). Ayrıntılar aşağıda (bölüm 7). |
+| `ess` | Sahibinin Essiloss için ikinci Tickmill hesabı (MT5, yardımcı süreç, USD) | 20 USD | Vantage gibi: soru yok, günlük fren yok, limitte hesabın kendi fiyatı. Yalnızca Essiloss grubunun iki grafik konusu. Kurulum: `docs/ESSILOSS_EKLE.md` (migrate 15. adım). |
 
 ## 4. Konular (hangi sinyal nereye gider)
 
@@ -47,6 +48,8 @@ Gizli bilgiler (API anahtarları, şifreler, Telegram oturumu, hesap numaraları
 |---|---|
 | Kasım Ayı Kripto İşlemleri (`kripto`) | binance, breakout, tickmill, fx, vantage |
 | Kasım Ayı Fx İşlemleri (`fx`) | fx, tickmill, vantage |
+| Essiloss Private House › Ess-crypto-charts (`ess-kripto`) | ess |
+| Essiloss Private House › Ess-forex-charts (`ess-fx`) | ess |
 | Kasım Challenge 2 (`challenge2`, her tür varlık) | fx2 |
 
 Diğer konular (Sohbet, Analiz, Duyuru...) yok sayılır.
@@ -77,6 +80,12 @@ Diğer konular (Sohbet, Analiz, Duyuru...) yok sayılır.
 - Bir onay sorusunda sahibi yönü/pariteyi düzeltirse Tickmill'in ilk işlemi ayrı kalır; onu `/pozkapat` ile elle yönetmek gerekir.
 - Arkadaş, Tickmill için kendi komutlarını ve kendi karnesini kullanır; diğer hesapları görmez.
 - Uyarı (sahibine iletildi): Tickmill bakiyesi küçük (yaklaşık 126 USD), 1R = 50 USD bakiyenin çok büyük bir kısmı.
+
+## 7a. Essiloss (30.11)
+
+- Sahibinin sözü: "esiloss diye bir grup var ... yeni bir meta 5 hesabı açtım ... R 20 dolar"; broker Tickmill, "vantage gibi olsun".
+- Grubun yalnızca Ess-crypto-charts ve Ess-forex-charts konuları okunur; sinyaller yalnızca `ess` hesabına gider.
+- Arkadaşın grup kopyası (/grup) yalnızca KLAN grubunu kopyalar (`telegram.mirror_chats`); Essiloss ona gösterilmez.
 
 ## 7. Vantage (sahibinin kendi hesabı) – özel kurallar
 

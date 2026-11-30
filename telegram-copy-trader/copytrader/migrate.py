@@ -63,6 +63,20 @@ VANTAGE_ENV = ("VANTAGE_LOGIN", "VANTAGE_PASSWORD", "VANTAGE_SERVER")
 VANTAGE_TERMINAL_ENV = "COPYTRADER_VANTAGE_TERMINAL"   # (guncelle.py --vantage-terminal) the terminal64.exe to use
 VANTAGE_RISK, VANTAGE_CURRENCY = 20, "GBP"
 VANTAGE_ROUTES = ("kripto", "fx")
+# Step 15: the owner's own second Tickmill MetaTrader 5 account for the Essiloss group (his decisions, 30.11: 1R = 20 USD,
+# as vantage: no question, no daily brake, a limit waits for the account's own price; only the group's two chart
+# topics, only this account; the friend's group copy stays the KLAN group's alone).
+ESS_BROKER = "ess"
+ESS_COMPANY = "Tickmill"
+ESS_ENV = ("ESS_LOGIN", "ESS_PASSWORD", "ESS_SERVER")
+ESS_CHAT_ENV = "ESS_CHAT"                          # the Essiloss group's id (-100...), written into .env by the owner
+ESS_TERMINAL_ENV = "COPYTRADER_ESS_TERMINAL"       # (guncelle.py --ess-terminal) the terminal64.exe to use
+ESS_RISK = 20
+ESS_ROUTES = (
+    {"name": "ess-kripto", "title_contains": ["Ess-crypto-charts"], "brokers": [ESS_BROKER], "kind": "crypto",
+     "explicit_market_drift": "follow"},
+    {"name": "ess-fx", "title_contains": ["Ess-forex-charts"], "brokers": [ESS_BROKER], "kind": "fx"},
+)
 
 _PLACEHOLDER = re.compile(r"\$\{[^}]*\}")
 _PLAIN_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -235,6 +249,117 @@ def vantage_terminal(env: Any = None, roots: list[Path] | None = None) -> tuple[
                   f"kullanılacağı bilinmediği için {stay}; {how}.")
 
 
+def ess_terminal(config: AppConfig, env: Any = None, roots: list[Path] | None = None) -> tuple[str | None, str | None]:
+    """(path of the Essiloss account's Tickmill terminal64.exe, None) or (None, why not). The override
+    (ESS_TERMINAL_ENV, guncelle.py --ess-terminal) wins; else the ONE Program Files "Tickmill" terminal that is not
+    another account's (the friend's tickmill has its own)."""
+    env = os.environ if env is None else env
+    stay = "Essiloss hesabı eklenmedi"
+    how = (f"terminal başka bir yerdeyse güncellemeyi 'python guncelle.py --ess-terminal \"<terminal64.exe yolu>\"' "
+           "ile yapın")
+    override = str(env.get(ESS_TERMINAL_ENV) or "").strip().strip('"').strip()
+    if override:
+        exe = Path(override)
+        if exe.is_dir():
+            exe = exe / TERMINAL_EXE
+        if exe.is_file() and exe.name.casefold() == TERMINAL_EXE:
+            return str(exe), None
+        return None, f"{stay}: belirtilen terminal bulunamadı ({override})."
+    found = [f for f in find_terminals(program_files_roots(env) if roots is None else roots, "tickmill")
+             if _other_accounts_terminal(str(f), config, own=ESS_BROKER) is None]
+    if len(found) == 1:
+        return str(found[0]), None
+    if not found:
+        return None, (f"{stay}: arkadaşınızın Tickmill terminalinden ayrı ikinci bir Tickmill MT5 terminali "
+                      f"bulunamadı (Program Files içinde adında Tickmill geçen başka bir klasörde {TERMINAL_EXE} yok). "
+                      f"İkinci terminali ayrı bir klasöre kurup yeni hesapla giriş yapın; {how}.")
+    names = ", ".join(str(f) for f in found)
+    return None, f"{stay}: birden fazla boş Tickmill terminali bulundu ({names}); {how}."
+
+
+def _ess_block(path: str) -> dict[str, Any]:
+    """The ess broker block as step 15 writes it (the log-in only as placeholders)."""
+    return {
+        "name": ESS_BROKER, "type": "mt5_bridge", "enabled": True,
+        "optional": True, "friend_account": False,
+        "terminal_path": path, "broker_company": ESS_COMPANY,
+        "login": "${ESS_LOGIN:-}", "password": "${ESS_PASSWORD:-}", "server": "${ESS_SERVER:-}",
+        "risk_usd": ESS_RISK, "daily_loss_limit_pct": 0, "confirm_open": False, "entry_trigger": "own_touch",
+    }
+
+
+def _ess_changes(raw: dict[str, Any], config: AppConfig, planned: list[Change], env: Any,
+                 ess: tuple[str | None, str | None] | None) -> tuple[list[Change], list[str]]:
+    """Step 15: (changes, notes). Only together and only once (no ess block yet): the ess block at the end of
+    ``brokers``; the Essiloss group (ESS_CHAT) at the end of ``telegram.source_chats``; ``telegram.mirror_chats`` = the
+    source chats before it (when not written yet: the friend's copy keeps to them); the two routes at the end of
+    ``telegram.topics``. Needs ESS_LOGIN (digits) / ESS_PASSWORD / ESS_SERVER (a Tickmill server) / ESS_CHAT (a group
+    id) in ``env`` and the account's own terminal. The candidate must validate first. Notes never show a value."""
+    stay = "Essiloss hesabı eklenmedi"
+    names = (*ESS_ENV, ESS_CHAT_ENV)
+    missing = [n for n in names if not str(env.get(n) or "").strip()]
+    if len(missing) == len(names):
+        return [], []                                  # (not asked for: nothing to say)
+    if missing:
+        return [], [f"{stay}: .env'de eksik: {', '.join(missing)}"]
+    if not str(env.get("ESS_LOGIN")).strip().isdigit():
+        return [], [f"{stay}: .env'deki ESS_LOGIN bir hesap numarası değil (yalnızca rakam olmalı)"]
+    if ESS_COMPANY.casefold() not in str(env.get("ESS_SERVER")).casefold():
+        return [], [f"{stay}: .env'deki ESS_SERVER adında 'Tickmill' geçmiyor; sunucu adını MT5'teki giriş "
+                    "penceresinden aynen yazın"]
+    chat_text = str(env.get(ESS_CHAT_ENV)).strip()
+    if not re.fullmatch(r"-\d{5,}", chat_text):
+        return [], [f"{stay}: .env'deki ESS_CHAT bir grup numarası değil (-100 ile başlayan sayı olmalı)"]
+    chat = int(chat_text)
+    telegram = raw.get("telegram")
+    if not isinstance(telegram, dict) or not isinstance(telegram.get("source_chats"), list) \
+            or not isinstance(telegram.get("topics"), list) or not telegram.get("topics"):
+        return [], [f"{stay}: config.yaml'daki telegram bölümü beklenen biçimde değil"]
+    sources = telegram["source_chats"]
+    if any(str(c).strip() == chat_text for c in sources):
+        return [], [f"{stay}: Essiloss grubu kaynak gruplarda zaten var; elle eklenmiş olabilir, dokunulmadı"]
+    if any(str(t.get("name")) in {r["name"] for r in ESS_ROUTES} for t in telegram["topics"] if isinstance(t, dict)):
+        return [], [f"{stay}: ess-kripto / ess-fx konuları zaten var; dokunulmadı"]
+    model = Mt5BridgeBrokerConfig
+    if not _knows(type(config.telegram), "mirror_chats") or not _knows_value(model, "entry_trigger", "own_touch"):
+        return [], [f"{stay}: bu sürüm gereken ayarları tanımıyor"]
+    path, why = ess if ess is not None else ess_terminal(config, env)
+    if path is None:
+        return [], [why or f"{stay}: terminal bulunamadı"]
+    owner = _other_accounts_terminal(path, config, own=ESS_BROKER)
+    if owner is not None:
+        return [], [f"{stay}: {path} '{owner}' hesabının terminali; yeni hesabın kendi terminal64.exe yolunu verin "
+                    "(guncelle.py --ess-terminal)"]
+    changes = [Change((), "brokers", _ess_block(path),
+                      f"{ESS_BROKER}: Essiloss için Tickmill MT5 hesabı eklendi (type: mt5_bridge, terminal_path: "
+                      f"{path}; giriş .env'deki ESS_LOGIN / ESS_PASSWORD / ESS_SERVER ile); 1R = {ESS_RISK} USD, "
+                      "günlük zarar freni yok, sormadan açar, limit girişte hesabın kendi fiyatı seviyeye gelince "
+                      "piyasa emriyle açılır; bağlanamazsa bot onsuz çalışır",
+                      lambda c: getattr(_broker(c, ESS_BROKER), "entry_trigger", None) == "own_touch",
+                      op="append")]
+    if "mirror_chats" not in telegram:
+        kept = [int(c) for c in sources if re.fullmatch(r"-?\d+", str(c).strip())]
+        if len(kept) != len(sources):
+            return [], [f"{stay}: kaynak gruplardan biri sayı değil; arkadaşınızın grup kopyası sınırlanamadığı için "
+                        "hiçbir şey eklenmedi"]
+        changes.append(Change(("telegram",), "mirror_chats", kept,
+                              "arkadaşınızın grup kopyası (/grup) yalnızca şimdiki kaynak grup(lar)dan yapılacak; "
+                              "Essiloss kopyalanmaz (mirror_chats)",
+                              lambda c, k=tuple(kept): tuple(c.telegram.mirror_chats) == k))
+    changes.append(Change(("telegram",), "source_chats", chat,
+                          "Essiloss grubu okunacak (source_chats); yalnızca Ess-crypto-charts ve Ess-forex-charts "
+                          "konuları, yalnızca ess hesabında",
+                          lambda c: chat in [int(x) for x in c.telegram.source_chats if str(x).lstrip("-").isdigit()],
+                          op="append"))
+    for route in ESS_ROUTES:
+        changes.append(Change(("telegram",), "topics", dict(route),
+                              f"{route['name']} konusu: '{route['title_contains'][0]}' → ess",
+                              lambda c, n=route["name"]: any(t.name == n for t in c.telegram.topics), op="append"))
+    if not _loads_with(_apply_to_data(raw, [*planned, *changes]), env, ESS_ENV):
+        return [], [f"{stay}: yeni ayarlar bu sürümle doğrulanamadı; hiçbir şey eklenmedi"]
+    return changes, []
+
+
 def _other_accounts_terminal(path: str, config: AppConfig, own: str = TICKMILL_BROKER) -> str | None:
     """The name of the account other than ``own`` whose terminal ``path`` is (its configured terminal_path, or the
     terminal it was last connected to: its pin in the data folder), else None."""
@@ -257,7 +382,8 @@ def _same_number(value: Any, number: float) -> bool:
 
 def plan_changes(raw: dict[str, Any], config: AppConfig, *,
                  terminal: tuple[str | None, str | None] | None = None, env: Any = None,
-                 vantage: tuple[str | None, str | None] | None = None) -> tuple[list[Change], list[str]]:
+                 vantage: tuple[str | None, str | None] | None = None,
+                 ess: tuple[str | None, str | None] | None = None) -> tuple[list[Change], list[str]]:
     """(changes, notes) for the raw YAML data ``raw`` whose loaded form is ``config``.
 
     A key the installed config model does not know, or one whose present value is a ``${VAR}`` placeholder,
@@ -509,6 +635,12 @@ def plan_changes(raw: dict[str, Any], config: AppConfig, *,
                     f"(tp_at_r_from: {FX2_TP_AT_R_FROM})",
                     lambda c: getattr(_broker(c, FX2_BROKER), "tp_at_r_from", None) == FX2_TP_AT_R_FROM,
                     FX2_BROKER, wanted=lambda v: True)
+
+    # 15. The owner's own Essiloss account (a second Tickmill MT5), added once (see _ess_changes).
+    if broker_index(ESS_BROKER) is None:
+        added, why = _ess_changes(raw, config, changes, os.environ if env is None else env, ess)
+        changes += added
+        notes += why
     return changes, notes
 
 
@@ -926,7 +1058,8 @@ def _backup_path(path: Path, now: datetime) -> Path:
 
 def migrate_config(path: str | os.PathLike[str] = "config.yaml", *, notes: list[str] | None = None,
                    now: datetime | None = None, terminal: tuple[str | None, str | None] | None = None,
-                   env: Any = None, vantage: tuple[str | None, str | None] | None = None) -> list[str]:
+                   env: Any = None, vantage: tuple[str | None, str | None] | None = None,
+                   ess: tuple[str | None, str | None] | None = None) -> list[str]:
     """Update ``path`` in place. Returns one Turkish line per change (empty: the file was already up to date
     and nothing was written). ``notes`` (optional list) receives remarks: skipped settings, the backup's name,
     lost comments. Raises :class:`MigrationError` when the file cannot be migrated; the file on disk is then
@@ -946,7 +1079,7 @@ def migrate_config(path: str | os.PathLike[str] = "config.yaml", *, notes: list[
         raise MigrationError(
             f"{p.name} bu sürümle yüklenemiyor ({_short_error(exc)}); hiçbir şey değiştirilmedi") from exc
 
-    changes, found = plan_changes(data, config, terminal=terminal, env=env, vantage=vantage)
+    changes, found = plan_changes(data, config, terminal=terminal, env=env, vantage=vantage, ess=ess)
     remarks = list(found)
     try:
         if not changes:

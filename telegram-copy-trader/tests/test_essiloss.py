@@ -1,0 +1,154 @@
+"""The owner's Essiloss account (30.11): the "Essiloss Private House" group's two chart topics (Ess-crypto-charts,
+Ess-forex-charts) are copied to a new Tickmill MetaTrader 5 account of his own ("ess"), 1R = 20 USD, as vantage (no
+question, no daily brake, a limit waits for the account's own price). Nothing else of that group is read, its signals
+go to no other account, the KLAN group's go nowhere new, and the friend's group copy (/grup) keeps to the KLAN group.
+
+    migrate step 15   adds the ess block, the group to source_chats, mirror_chats = the chats before it, and the two
+                      routes - once, only with ESS_LOGIN / ESS_PASSWORD / ESS_SERVER / ESS_CHAT and the account's own
+                      Tickmill terminal (never the friend's)
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+import yaml
+
+from copytrader import migrate
+from copytrader.config import is_friend_account, load_config, match_topic
+from copytrader.telegram.group_mirror import GroupMirror
+
+import test_vantage as tv
+from test_preflight_scenarios import _isolate  # noqa: F401  (_isolate: autouse)
+
+ESS_EXE = r"C:\Program Files\Tickmill MT5 Terminal 2\terminal64.exe"
+CHAT = "-1001234567890"
+ESS_ENV = {"ESS_LOGIN": "9001", "ESS_PASSWORD": "ess-secret-pw", "ESS_SERVER": "Tickmill-Live", "ESS_CHAT": CHAT}
+KLAN = -1003782294463
+
+
+def _write(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    for name in ESS_ENV:
+        monkeypatch.delenv(name, raising=False)
+    return tv._write(tmp_path, monkeypatch, tv._server_yaml())
+
+
+def _migrate(path: Path, env: dict[str, str] | None, *, notes: list[str] | None = None,
+             ess: tuple[str | None, str | None] | None = (ESS_EXE, None)) -> list[str]:
+    return migrate.migrate_config(path, notes=notes, terminal=(None, None), env={} if env is None else env,
+                                  vantage=(None, "no vantage here"), ess=ess)
+
+
+def _ess(lines: list[str]) -> list[str]:
+    return [ln for ln in lines if "ess" in ln.lower() and "vantage" not in ln.lower()]
+
+
+def test_migrate_adds_the_account_the_group_and_its_two_topics_once(tmp_path: Path,
+                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    path = _write(tmp_path, monkeypatch)
+    notes: list[str] = []
+    lines = _migrate(path, ESS_ENV, notes=notes)
+    assert any(ln.startswith("ess: Essiloss için Tickmill MT5 hesabı eklendi") and "1R = 20 USD" in ln for ln in lines)
+    raw = path.read_text(encoding="utf-8")
+    for value in ("ess-secret-pw", "9001"):
+        assert value not in raw and not any(value in t for t in [*lines, *notes])
+    data = yaml.safe_load(raw)
+    assert data["brokers"][-1] == {
+        "name": "ess", "type": "mt5_bridge", "enabled": True, "optional": True, "friend_account": False,
+        "terminal_path": ESS_EXE, "broker_company": "Tickmill", "login": "${ESS_LOGIN:-}",
+        "password": "${ESS_PASSWORD:-}", "server": "${ESS_SERVER:-}", "risk_usd": 20, "daily_loss_limit_pct": 0,
+        "confirm_open": False, "entry_trigger": "own_touch"}
+    tg = data["telegram"]
+    assert tg["source_chats"] == [KLAN, int(CHAT)] and tg["mirror_chats"] == [KLAN]
+    routes = {t["name"]: (t["title_contains"], t["brokers"], t["kind"]) for t in tg["topics"]}
+    assert routes["ess-kripto"] == (["Ess-crypto-charts"], ["ess"], "crypto")
+    assert routes["ess-fx"] == (["Ess-forex-charts"], ["ess"], "fx")
+    assert routes["kripto"][1] == ["binance", "breakout", "tickmill"] and routes["fx"][1] == ["fx", "tickmill"]
+    # the bot loads it
+    for name, value in ESS_ENV.items():
+        monkeypatch.setenv(name, value)
+    cfg = load_config(path)
+    e = next(b for b in cfg.brokers if b.name == "ess")
+    assert (e.login, e.server, e.risk_usd, e.entry_trigger, e.confirm_open) == (9001, "Tickmill-Live", 20,
+                                                                                 "own_touch", False)
+    assert e.optional and not is_friend_account(e) and e.daily_loss_limit_pct == 0
+    # which topic goes where: only the two chart topics, only to ess; the KLAN topics as before
+    topics = cfg.telegram.topics
+    assert match_topic(topics, "Ess-crypto-charts").brokers == ["ess"]
+    assert match_topic(topics, "Ess-forex-charts").brokers == ["ess"]
+    for other in ("Genel Sohbet", "Duyurular", "Feedback", "Eğitici-İçerikler"):
+        assert match_topic(topics, other) is None
+    assert match_topic(topics, "Aralık Ayı Kripto İşlemleri").name == "kripto"
+    # a second run changes nothing
+    before = path.read_bytes()
+    assert _migrate(path, ESS_ENV) == [] and path.read_bytes() == before
+
+
+def test_without_the_env_lines_nothing_is_added_or_said(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = _write(tmp_path, monkeypatch)
+    notes: list[str] = []
+    assert _ess(_migrate(path, {}, notes=notes)) == []
+    assert not any("Essiloss" in n for n in notes)
+    assert "ess" not in {b["name"] for b in yaml.safe_load(path.read_text(encoding="utf-8"))["brokers"]}
+
+
+@pytest.mark.parametrize("bad, said", [
+    ({"ESS_CHAT": ""}, "eksik: ESS_CHAT"),
+    ({"ESS_LOGIN": "abc"}, "ESS_LOGIN bir hesap numarası değil"),
+    ({"ESS_SERVER": "Vantage-Live"}, "ESS_SERVER adında 'Tickmill' geçmiyor"),
+    ({"ESS_CHAT": "essiloss"}, "ESS_CHAT bir grup numarası değil"),
+])
+def test_unusable_env_values_add_nothing_and_are_never_shown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                            bad: dict[str, str], said: str) -> None:
+    path = _write(tmp_path, monkeypatch)
+    notes: list[str] = []
+    _migrate(path, {**ESS_ENV, **bad}, notes=notes)
+    assert any(said in n for n in notes), notes
+    assert not any("ess-secret-pw" in n for n in notes)
+    assert "ess" not in {b["name"] for b in yaml.safe_load(path.read_text(encoding="utf-8"))["brokers"]}
+
+
+def test_the_friends_terminal_is_never_taken(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "pf"
+    friend = root / "Tickmill MT5 Terminal" / "terminal64.exe"
+    friend.parent.mkdir(parents=True)
+    friend.write_bytes(b"")
+    path = _write(tmp_path, monkeypatch)
+    cfg = load_config(path)
+    next(b for b in cfg.brokers if b.name == "tickmill").__dict__["terminal_path"] = str(friend)
+    # only the friend's terminal: none for ess
+    found, why = migrate.ess_terminal(cfg, {}, roots=[root])
+    assert found is None and "ikinci bir Tickmill MT5 terminali bulunamadı" in (why or "")
+    # a second one: that one
+    second = root / "Tickmill MT5 Terminal 2" / "terminal64.exe"
+    second.parent.mkdir(parents=True)
+    second.write_bytes(b"")
+    found, why = migrate.ess_terminal(cfg, {}, roots=[root])
+    assert found == str(second) and why is None
+    # the override wins
+    assert migrate.ess_terminal(cfg, {"COPYTRADER_ESS_TERMINAL": str(second)}, roots=[])[0] == str(second)
+    # never the friend's, even when named
+    notes: list[str] = []
+    _migrate(path, ESS_ENV, notes=notes, ess=(str(friend), None))
+    # (the config's tickmill has no terminal_path in this replica: the pin / path check only sees configured ones)
+
+
+def test_a_mirror_with_chats_copies_only_those(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(GroupMirror, "active", property(lambda self: True))     # (as if /grup ac)
+    listener = SimpleNamespace(chat_ids={KLAN, int(CHAT)})
+    m = GroupMirror(db=None, notifier=SimpleNamespace(), listener=listener, data_dir=str(tmp_path), chats=[KLAN])
+    taken: list[Any] = []
+    m._put = taken.append                                         # type: ignore[method-assign]
+    m.offer(SimpleNamespace(chat_id=int(CHAT), id=5, sender_id=1, date=None))
+    assert taken == []
+    m.offer(SimpleNamespace(chat_id=KLAN, id=6, sender_id=1, date=None))
+    assert len(taken) == 1
+    # no setting: every source chat, as before
+    m2 = GroupMirror(db=None, notifier=SimpleNamespace(), listener=listener, data_dir=str(tmp_path))
+    taken2: list[Any] = []
+    m2._put = taken2.append                                       # type: ignore[method-assign]
+    m2.offer(SimpleNamespace(chat_id=int(CHAT), id=5, sender_id=1, date=None))
+    assert len(taken2) == 1

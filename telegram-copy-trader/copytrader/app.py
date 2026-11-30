@@ -350,7 +350,8 @@ def build_app(
         from .telegram.group_mirror import GroupMirror
 
         # /grup: every message of the source group, copied to the friend's groups (off until the owner turns it on)
-        mirror = GroupMirror(db, notifier, listener, str(data_dir), engine=engine)
+        mirror = GroupMirror(db, notifier, listener, str(data_dir), engine=engine,
+                             chats=getattr(config.telegram, "mirror_chats", None))
         listener.set_group_mirror(mirror)
         notifier.set_group_mirror(mirror)
     karne = None
