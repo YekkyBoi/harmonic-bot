@@ -85,7 +85,7 @@ Diğer konular (Sohbet, Analiz, Duyuru...) yok sayılır.
 
 - Sahibinin sözü: "esiloss diye bir grup var ... yeni bir meta 5 hesabı açtım ... R 20 dolar"; broker Tickmill, "vantage gibi olsun".
 - Grubun yalnızca Ess-crypto-charts ve Ess-forex-charts konuları okunur; sinyaller yalnızca `ess` hesabına gider.
-- Arkadaşın grup kopyası (/grup) yalnızca KLAN grubunu kopyalar (`telegram.mirror_chats`); Essiloss ona gösterilmez.
+- Grup sahibinin ikinci Telegram hesabıyla okunur (`telegram.extra_accounts`, giriş: `login --oturum data/telegram_essiloss`); arkadaşın grup kopyası (/grup) yalnızca ana hesabın grubunu kopyalar, Essiloss ona gösterilmez.
 
 ## 7. Vantage (sahibinin kendi hesabı) – özel kurallar
 

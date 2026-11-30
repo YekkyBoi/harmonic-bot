@@ -30,10 +30,14 @@ ESS_ENV = {"ESS_LOGIN": "9001", "ESS_PASSWORD": "ess-secret-pw", "ESS_SERVER": "
 KLAN = -1003782294463
 
 
-def _write(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def _write(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, logged_in: bool = True) -> Path:
     for name in ESS_ENV:
         monkeypatch.delenv(name, raising=False)
-    return tv._write(tmp_path, monkeypatch, tv._server_yaml())
+    path = tv._write(tmp_path, monkeypatch, tv._server_yaml())
+    if logged_in:                                      # (login --oturum data/telegram_essiloss was run)
+        (path.parent / "data").mkdir(exist_ok=True)
+        (path.parent / "data" / "telegram_essiloss.session").write_bytes(b"")
+    return path
 
 
 def _migrate(path: Path, env: dict[str, str] | None, *, notes: list[str] | None = None,
@@ -62,7 +66,9 @@ def test_migrate_adds_the_account_the_group_and_its_two_topics_once(tmp_path: Pa
         "password": "${ESS_PASSWORD:-}", "server": "${ESS_SERVER:-}", "risk_usd": 20, "daily_loss_limit_pct": 0,
         "confirm_open": False, "entry_trigger": "own_touch"}
     tg = data["telegram"]
-    assert tg["source_chats"] == [KLAN, int(CHAT)] and tg["mirror_chats"] == [KLAN]
+    assert tg["source_chats"] == [KLAN] and "mirror_chats" not in tg          # (the main account: as it was)
+    assert tg["extra_accounts"] == [{"name": "essiloss", "session_path": "data/telegram_essiloss",
+                                     "source_chats": [int(CHAT)]}]
     routes = {t["name"]: (t["title_contains"], t["brokers"], t["kind"]) for t in tg["topics"]}
     assert routes["ess-kripto"] == (["Ess-crypto-charts"], ["ess"], "crypto")
     assert routes["ess-fx"] == (["Ess-forex-charts"], ["ess"], "fx")
@@ -75,6 +81,8 @@ def test_migrate_adds_the_account_the_group_and_its_two_topics_once(tmp_path: Pa
     assert (e.login, e.server, e.risk_usd, e.entry_trigger, e.confirm_open) == (9001, "Tickmill-Live", 20,
                                                                                  "own_touch", False)
     assert e.optional and not is_friend_account(e) and e.daily_loss_limit_pct == 0
+    (extra,) = cfg.telegram.extra_accounts
+    assert extra.source_chats == [int(CHAT)] and extra.session_path.endswith("telegram_essiloss")
     # which topic goes where: only the two chart topics, only to ess; the KLAN topics as before
     topics = cfg.telegram.topics
     assert match_topic(topics, "Ess-crypto-charts").brokers == ["ess"]
@@ -152,3 +160,72 @@ def test_a_mirror_with_chats_copies_only_those(tmp_path: Path, monkeypatch: pyte
     m2._put = taken2.append                                       # type: ignore[method-assign]
     m2.offer(SimpleNamespace(chat_id=int(CHAT), id=5, sender_id=1, date=None))
     assert len(taken2) == 1
+
+
+def test_without_the_second_accounts_login_nothing_is_added(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = _write(tmp_path, monkeypatch, logged_in=False)
+    notes: list[str] = []
+    _migrate(path, ESS_ENV, notes=notes)
+    assert any("ikinci Telegram hesabıyla henüz giriş yapılmamış" in n and "login --code --oturum" in n
+               for n in notes), notes
+    assert "ess" not in {b["name"] for b in yaml.safe_load(path.read_text(encoding="utf-8"))["brokers"]}
+
+
+async def test_an_extra_account_that_cannot_start_is_told_and_the_bot_goes_on() -> None:
+    from copytrader import app as app_mod
+
+    told: list[str] = []
+
+    class Note:
+        async def notify(self, text: str, *_a: Any) -> None:
+            told.append(text)
+
+    class Bad:
+        stopped = False
+
+        async def start(self) -> None:
+            raise RuntimeError("yetkisiz oturum")
+
+        async def stop(self) -> None:
+            Bad.stopped = True
+
+    class Good:
+        async def start(self) -> None:
+            return None
+
+        async def run_until_disconnected(self) -> None:
+            import asyncio
+            await asyncio.sleep(3600)
+
+        async def stop(self) -> None:
+            return None
+
+    app = SimpleNamespace(extra_listeners=[("essiloss", Bad()), ("ikinci", Good())], notifier=Note())
+    tasks = await app_mod._start_extra_listeners(app)               # type: ignore[arg-type]
+    assert len(tasks) == 1 and Bad.stopped
+    assert any("'essiloss' Telegram hesabı bağlanamadı" in t and "yetkisiz oturum" in t for t in told)
+    for t in tasks:
+        t.cancel()
+
+
+def test_the_extra_accounts_listener_gets_its_own_session_and_groups(tmp_path: Path,
+                                                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    from copytrader import app as app_mod
+    path = _write(tmp_path, monkeypatch)
+    _migrate(path, ESS_ENV)
+    for name, value in ESS_ENV.items():
+        monkeypatch.setenv(name, value)
+    cfg = load_config(path)
+    made: list[Any] = []
+
+    class FakeListener:
+        def __init__(self, tg: Any, *_a: Any, **_k: Any) -> None:
+            self.tg = tg
+            made.append(self)
+
+    built = app_mod.build_app(cfg, listener_factory=FakeListener, broker_factory=lambda c: SimpleNamespace(
+        name=c.name, config=c), notifier=SimpleNamespace())
+    main, extra = made
+    assert main.tg.source_chats == [KLAN] and main.tg.session_path.endswith("telegram_user")
+    assert extra.tg.source_chats == [int(CHAT)] and extra.tg.session_path.endswith("telegram_essiloss")
+    assert extra.tg.extra_accounts == [] and [n for n, _ in built.extra_listeners] == ["essiloss"]

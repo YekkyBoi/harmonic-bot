@@ -290,6 +290,7 @@ class App:
     mirror: Any = None               # the copy of the source group for the owner's friend (/grup), or None
     karne: Any = None                # the owner's weekly report card (/karne), or None
     tradecard: Any = None            # the owner's trade card (/<account>kart), or None
+    extra_listeners: list[tuple[str, Any]] = field(default_factory=list)   # (name, listener) of extra_accounts
 
 
 def build_app(
@@ -348,6 +349,19 @@ def build_app(
     set_notifier = getattr(listener, "set_notifier", None)
     if callable(set_notifier):
         set_notifier(notifier)           # the listener tells the owner about skipped messages, lost images...
+    # The owner's other Telegram accounts (telegram.extra_accounts): one listener each, its own session and groups,
+    # the same engine. Never given the friend's group copy.
+    extra_listeners: list[tuple[str, Any]] = []
+    for acc in getattr(config.telegram, "extra_accounts", None) or []:
+        tg = config.telegram.model_copy(update={"session_path": acc.session_path, "session_string": None,
+                                                "source_chats": list(acc.source_chats), "extra_accounts": []})
+        extra = listener_factory(tg, db, str(data_dir), on_ready=engine.on_messages_ready,
+                                 on_edit=engine.on_message_edited)
+        for hook, target in (("set_on_delete", engine.on_message_deleted), ("set_notifier", notifier)):
+            fn = getattr(extra, hook, None)
+            if callable(fn):
+                fn(target)
+        extra_listeners.append((acc.name, extra))
     mirror = None
     if callable(getattr(listener, "set_group_mirror", None)) and callable(getattr(notifier, "set_group_mirror", None)):
         from .telegram.group_mirror import GroupMirror
@@ -383,7 +397,8 @@ def build_app(
         except Exception:      # noqa: BLE001 - a picture is never a reason not to trade
             logger.exception("Trade card (/<hesap>kart) could not be set up; the bot runs without it")
             tradecard = None
-    return App(config, db, parser, brokers, notifier, engine, listener, errors, mirror, karne, tradecard)
+    return App(config, db, parser, brokers, notifier, engine, listener, errors, mirror, karne, tradecard,
+               extra_listeners)
 
 
 def card_account_names(config: AppConfig) -> list[str]:
@@ -666,6 +681,7 @@ async def serve(app: App, stop: asyncio.Event | None = None, *, stop_file: Path 
     listen_task: asyncio.Task[Any] | None = None
     stop_task: asyncio.Task[Any] | None = None
     early_start: asyncio.Task[Any] | None = None
+    extras_running: list[asyncio.Task[Any]] = []
     failure: BaseException | None = None
     try:
         await app.db.open()
@@ -708,6 +724,7 @@ async def serve(app: App, stop: asyncio.Event | None = None, *, stop_file: Path 
                 app.karne.start()             # (the weekly report card's schedule: a task of its own, returns at once)
             except Exception:      # noqa: BLE001 - never a reason not to trade
                 logger.exception("Report card (karne) schedule could not be started; the bot runs without it")
+        extras_running = await _start_extra_listeners(app)
         listen_task = asyncio.ensure_future(app.listener.run_until_disconnected())
         stop_task = asyncio.ensure_future(stop.wait())
         done, _ = await asyncio.wait({listen_task, stop_task}, return_when=asyncio.FIRST_COMPLETED)
@@ -746,6 +763,12 @@ async def serve(app: App, stop: asyncio.Event | None = None, *, stop_file: Path 
             if app.mirror is not None:
                 await _safe(app.mirror.stop())
             await _safe(app.listener.stop())
+            for _name, extra in app.extra_listeners:
+                await _safe(extra.stop())
+            for task in extras_running:
+                task.cancel()
+            if extras_running:
+                await asyncio.gather(*extras_running, return_exceptions=True)
             if listen_task is not None:
                 await asyncio.gather(listen_task, return_exceptions=True)
             # 3. The engine waits for running order flows (entry -> stop -> TPs, also those started by an owner
@@ -804,6 +827,42 @@ async def _close_db(db: Any) -> None:
                 close_nowait()
         if not isinstance(exc, Exception):
             raise
+
+
+EXTRA_START_TIMEOUT_SEC = 90.0
+
+
+async def _start_extra_listeners(app: App) -> list[asyncio.Task[Any]]:
+    """Start the owner's other Telegram accounts' listeners (telegram.extra_accounts) after the main one. One that
+    cannot start (not logged in, no network...) or stops later is told to the owner; the bot runs on without it - it
+    is never a reason to stop trading the main account's groups. Returns their running tasks."""
+    tasks: list[asyncio.Task[Any]] = []
+    for name, extra in app.extra_listeners:
+        try:
+            await asyncio.wait_for(extra.start(), EXTRA_START_TIMEOUT_SEC)
+        except asyncio.CancelledError:
+            raise
+        except BaseException as exc:  # noqa: BLE001 - told, never fatal
+            logger.error("Extra Telegram account %s could not start: %s", name, exc)
+            await _safe(app.notifier.notify(
+                f"📵 '{_esc(name)}' Telegram hesabı bağlanamadı (<code>{_esc(exc)}</code>); o hesabın grupları "
+                "okunmuyor, bot diğer gruplarla çalışmaya devam ediyor.", Severity.ERROR))
+            await _safe(extra.stop())
+            continue
+        logger.info("Extra Telegram account %s listening", name)
+        task = asyncio.ensure_future(extra.run_until_disconnected())
+        task.set_name(f"copytrader-extra-listener-{name}")
+
+        def ended(t: asyncio.Task[Any], name: str = name) -> None:
+            if t.cancelled() or t.exception() is None:
+                return
+            logger.error("Extra Telegram account %s stopped: %s", name, t.exception())
+            asyncio.ensure_future(_safe(app.notifier.notify(
+                f"📵 '{_esc(name)}' Telegram hesabının dinleyicisi durdu (<code>{_esc(t.exception())}</code>); o "
+                "hesabın grupları bot yeniden başlatılana kadar okunmuyor.", Severity.ERROR)))
+        task.add_done_callback(ended)
+        tasks.append(task)
+    return tasks
 
 
 async def _safe(awaitable: Any) -> None:

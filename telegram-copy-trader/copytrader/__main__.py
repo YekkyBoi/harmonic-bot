@@ -355,10 +355,18 @@ def _telegram_config(path: str) -> TelegramConfig:
 # --------------------------------------------------------------------------- #
 # Commands
 # --------------------------------------------------------------------------- #
+def _session_of(tg: TelegramConfig, args: argparse.Namespace) -> TelegramConfig:
+    """``tg`` with the session of ``--oturum`` (another Telegram account of the owner), if given."""
+    path = getattr(args, "oturum", None)
+    if not path:
+        return tg
+    return tg.model_copy(update={"session_path": path, "session_string": None})
+
+
 async def cmd_login(args: argparse.Namespace) -> int:
     from .telegram.listener import interactive_login, interactive_qr_login
 
-    tg = _telegram_config(args.config)
+    tg = _session_of(_telegram_config(args.config), args)
     session = await (interactive_login(tg) if args.code else interactive_qr_login(tg))
     print()
     print("✅ Giriş başarılı. Oturum dosyası kaydedildi:", f"{tg.session_path}.session")
@@ -374,7 +382,7 @@ async def cmd_login(args: argparse.Namespace) -> int:
 async def cmd_chats(args: argparse.Namespace) -> int:
     from .telegram.listener import list_dialogs
 
-    tg = _telegram_config(args.config)
+    tg = _session_of(_telegram_config(args.config), args)
     rows = await list_dialogs(tg, limit=args.limit)
     print(f"{'SOHBET ID':>16}  {'TÜR':<10}  AD")
     print("-" * 60)
@@ -636,8 +644,13 @@ def build_parser() -> argparse.ArgumentParser:
                            help="Telegram kullanıcı hesabınızla ilk girişi yapar (varsayılan: QR kod ile)")
     login.add_argument("--code", action="store_true",
                        help="QR yerine telefon numarası + Telegram'dan gelen kod ile giriş")
+    login.add_argument("--oturum", default=None, metavar="YOL",
+                       help="ikinci bir Telegram hesabı için oturum dosyası (ör. data/telegram_essiloss); "
+                            "verilmezse botun ana hesabı")
     chats = sub.add_parser("chats", parents=[common], help="sohbetleri listeler (kaynak grubun ID'sini bulmak için)")
     chats.add_argument("--limit", type=int, default=200, help="en fazla kaç sohbet listelensin (varsayılan: 200)")
+    chats.add_argument("--oturum", default=None, metavar="YOL",
+                       help="ikinci bir Telegram hesabının oturum dosyası (login --oturum ile açılan)")
     sub.add_parser("run", parents=[common], help="botu çalıştırır")
     sub.add_parser("stop", parents=[common],
                    help="çalışan botu Ctrl+C'deki gibi durdurur ve kapanmasını bekler (en çok 4 dakika)")

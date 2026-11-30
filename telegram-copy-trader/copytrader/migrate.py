@@ -72,6 +72,7 @@ ESS_ENV = ("ESS_LOGIN", "ESS_PASSWORD", "ESS_SERVER")
 ESS_CHAT_ENV = "ESS_CHAT"                          # the Essiloss group's id (-100...), written into .env by the owner
 ESS_TERMINAL_ENV = "COPYTRADER_ESS_TERMINAL"       # (guncelle.py --ess-terminal) the terminal64.exe to use
 ESS_RISK = 20
+ESS_ACCOUNT, ESS_SESSION = "essiloss", "data/telegram_essiloss"   # the owner's other Telegram account (in that group)
 ESS_ROUTES = (
     {"name": "ess-kripto", "title_contains": ["Ess-crypto-charts"], "brokers": [ESS_BROKER], "kind": "crypto",
      "explicit_market_drift": "follow"},
@@ -277,6 +278,17 @@ def ess_terminal(config: AppConfig, env: Any = None, roots: list[Path] | None = 
     return None, f"{stay}: birden fazla boş Tickmill terminali bulundu ({names}); {how}."
 
 
+def _session_exists(config: AppConfig, session_path: str) -> bool:
+    """Is there a Telethon session file for ``session_path`` (relative: beside the bot's data folder's parent, as the
+    config's own session_path)?"""
+    main = Path(str(config.telegram.session_path))
+    base = main.parent.parent if main.is_absolute() else Path(".")
+    path = Path(session_path)
+    if not path.is_absolute():
+        path = base / path
+    return Path(str(path) + ".session").is_file()
+
+
 def _ess_block(path: str) -> dict[str, Any]:
     """The ess broker block as step 15 writes it (the log-in only as placeholders)."""
     return {
@@ -291,10 +303,11 @@ def _ess_block(path: str) -> dict[str, Any]:
 def _ess_changes(raw: dict[str, Any], config: AppConfig, planned: list[Change], env: Any,
                  ess: tuple[str | None, str | None] | None) -> tuple[list[Change], list[str]]:
     """Step 15: (changes, notes). Only together and only once (no ess block yet): the ess block at the end of
-    ``brokers``; the Essiloss group (ESS_CHAT) at the end of ``telegram.source_chats``; ``telegram.mirror_chats`` = the
-    source chats before it (when not written yet: the friend's copy keeps to them); the two routes at the end of
-    ``telegram.topics``. Needs ESS_LOGIN (digits) / ESS_PASSWORD / ESS_SERVER (a Tickmill server) / ESS_CHAT (a group
-    id) in ``env`` and the account's own terminal. The candidate must validate first. Notes never show a value."""
+    ``brokers``; the owner's other Telegram account (the one in the Essiloss group: ESS_SESSION, logged in with
+    "python -m copytrader login --oturum data/telegram_essiloss") reading the group ESS_CHAT, as
+    ``telegram.extra_accounts``; the two routes at the end of ``telegram.topics``. Needs ESS_LOGIN (digits) /
+    ESS_PASSWORD / ESS_SERVER (a Tickmill server) / ESS_CHAT (a group id) in ``env``, that session file and the
+    account's own terminal. The candidate must validate first. Notes never show a value."""
     stay = "Essiloss hesabı eklenmedi"
     names = (*ESS_ENV, ESS_CHAT_ENV)
     missing = [n for n in names if not str(env.get(n) or "").strip()]
@@ -316,12 +329,16 @@ def _ess_changes(raw: dict[str, Any], config: AppConfig, planned: list[Change], 
             or not isinstance(telegram.get("topics"), list) or not telegram.get("topics"):
         return [], [f"{stay}: config.yaml'daki telegram bölümü beklenen biçimde değil"]
     sources = telegram["source_chats"]
-    if any(str(c).strip() == chat_text for c in sources):
-        return [], [f"{stay}: Essiloss grubu kaynak gruplarda zaten var; elle eklenmiş olabilir, dokunulmadı"]
+    if any(str(c).strip() == chat_text for c in sources) or telegram.get("extra_accounts"):
+        return [], [f"{stay}: Essiloss grubu ya da ikinci Telegram hesabı ayarlarda zaten var; dokunulmadı"]
+    if not _session_exists(config, ESS_SESSION):
+        return [], [f"{stay}: ikinci Telegram hesabıyla henüz giriş yapılmamış ({ESS_SESSION}.session yok). Bot "
+                    "kapalıyken '.\\venv\\Scripts\\python.exe -m copytrader login --code --oturum "
+                    f"{ESS_SESSION}' ile Essiloss grubundaki hesabınızla giriş yapın"]
     if any(str(t.get("name")) in {r["name"] for r in ESS_ROUTES} for t in telegram["topics"] if isinstance(t, dict)):
         return [], [f"{stay}: ess-kripto / ess-fx konuları zaten var; dokunulmadı"]
     model = Mt5BridgeBrokerConfig
-    if not _knows(type(config.telegram), "mirror_chats") or not _knows_value(model, "entry_trigger", "own_touch"):
+    if not _knows(type(config.telegram), "extra_accounts") or not _knows_value(model, "entry_trigger", "own_touch"):
         return [], [f"{stay}: bu sürüm gereken ayarları tanımıyor"]
     path, why = ess if ess is not None else ess_terminal(config, env)
     if path is None:
@@ -337,20 +354,11 @@ def _ess_changes(raw: dict[str, Any], config: AppConfig, planned: list[Change], 
                       "piyasa emriyle açılır; bağlanamazsa bot onsuz çalışır",
                       lambda c: getattr(_broker(c, ESS_BROKER), "entry_trigger", None) == "own_touch",
                       op="append")]
-    if "mirror_chats" not in telegram:
-        kept = [int(c) for c in sources if re.fullmatch(r"-?\d+", str(c).strip())]
-        if len(kept) != len(sources):
-            return [], [f"{stay}: kaynak gruplardan biri sayı değil; arkadaşınızın grup kopyası sınırlanamadığı için "
-                        "hiçbir şey eklenmedi"]
-        changes.append(Change(("telegram",), "mirror_chats", kept,
-                              "arkadaşınızın grup kopyası (/grup) yalnızca şimdiki kaynak grup(lar)dan yapılacak; "
-                              "Essiloss kopyalanmaz (mirror_chats)",
-                              lambda c, k=tuple(kept): tuple(c.telegram.mirror_chats) == k))
-    changes.append(Change(("telegram",), "source_chats", chat,
-                          "Essiloss grubu okunacak (source_chats); yalnızca Ess-crypto-charts ve Ess-forex-charts "
-                          "konuları, yalnızca ess hesabında",
-                          lambda c: chat in [int(x) for x in c.telegram.source_chats if str(x).lstrip("-").isdigit()],
-                          op="append"))
+    changes.append(Change(("telegram",), "extra_accounts",
+                          [{"name": ESS_ACCOUNT, "session_path": ESS_SESSION, "source_chats": [chat]}],
+                          "ikinci Telegram hesabınız (essiloss) Essiloss grubunu okuyacak (extra_accounts); bu grup "
+                          "arkadaşınızın grup kopyasına girmez",
+                          lambda c: any(a.name == ESS_ACCOUNT for a in c.telegram.extra_accounts)))
     for route in ESS_ROUTES:
         changes.append(Change(("telegram",), "topics", dict(route),
                               f"{route['name']} konusu: '{route['title_contains'][0]}' → ess",

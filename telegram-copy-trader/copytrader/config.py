@@ -174,6 +174,16 @@ def match_topic(routes: list[TopicRoute], title: str | None) -> TopicRoute | Non
     return None
 
 
+class ExtraTelegramAccount(_Base):
+    """Another Telegram user account of the owner that reads more source groups (the Essiloss group: his main account
+    is not in it). The same api_id / api_hash; the topic routes and every other setting are the main account's. Its
+    group copy is never made for the friend (/grup copies the main account's groups only)."""
+
+    name: str = Field(min_length=1)               # a label for the owner's notices, e.g. "essiloss"
+    session_path: str                             # its own Telethon session file (without .session), e.g. data/telegram_essiloss
+    source_chats: list[int | str] = Field(min_length=1)
+
+
 class TelegramConfig(_Base):
     api_id: int                                   # from https://my.telegram.org
     api_hash: str
@@ -194,6 +204,9 @@ class TelegramConfig(_Base):
     # The friend's group copy (/grup): only these source chats are copied (ids as in source_chats); empty = every
     # source chat. (A second signal group the owner follows for his own account is never copied to the friend.)
     mirror_chats: list[int] = Field(default_factory=list)
+    # More of the owner's Telegram accounts, each reading its own groups (python -m copytrader login --oturum <path>).
+    # One that cannot connect is told to the owner; the bot runs on without it.
+    extra_accounts: list[ExtraTelegramAccount] = Field(default_factory=list)
     # A stop / target move the bot already applied is put back when the trader deletes its message in the group
     # (closes cannot be undone: only reported). False = the deletion is only reported.
     revert_deleted_instructions: bool = True
@@ -707,4 +720,6 @@ def load_config(path: str | os.PathLike[str] = "config.yaml") -> AppConfig:
     config = AppConfig.model_validate(_expand_env(raw))
     config.data_dir = _beside(p.parent, config.data_dir)
     config.telegram.session_path = _beside(p.parent, config.telegram.session_path)
+    for extra in config.telegram.extra_accounts:
+        extra.session_path = _beside(p.parent, extra.session_path)
     return config
