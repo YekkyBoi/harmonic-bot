@@ -1565,8 +1565,9 @@ class Engine:
         """(matching TopicRoute, topic title) of a batch: the newest title that matches a route (a topic may
         be renamed meanwhile), else (None, the newest title). Always (None, ...) when no routes are set."""
         titles = [m.topic_title for m in reversed(msgs) if m.topic_title and m.topic_title.strip()]
+        chat = msgs[0].chat_id if msgs else None
         for title in titles:
-            route = match_topic(self.config.telegram.topics, title)
+            route = match_topic(self.config.telegram.topics, title, chat)
             if route is not None:
                 return route, title
         return None, (titles[0] if titles else None)

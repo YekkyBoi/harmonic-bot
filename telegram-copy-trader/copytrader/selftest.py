@@ -43,7 +43,17 @@ from types import SimpleNamespace
 from typing import Any
 
 from .brokers.base import Broker
-from .config import AppConfig, match_topic, risk_currency
+from .config import AppConfig, match_topic, risk_currency, routes_of_chat
+
+
+def _peer_id(entity: Any) -> int | None:
+    """The chat id of ``entity`` as source_chats / route ``chats`` write it (-100...), or None."""
+    try:
+        from telethon.utils import get_peer_id
+
+        return int(get_peer_id(entity))
+    except Exception:  # noqa: BLE001 - only narrows which routes are looked for
+        return None
 from .models import ActionType, EntryType, MarketType, ParsedAction, Severity, Side, TakeProfit, TradePlan
 from .parsing.symbols import normalize_symbol
 from .telegram.formatting import fmt_price
@@ -461,7 +471,7 @@ async def _telegram_report(config: AppConfig, report: _Report, client_factory: C
             listed = [t for t in getattr(result, "topics", None) or [] if getattr(t, "title", None)]
             found: set[str] = set()
             for topic in listed:
-                route = match_topic(tg.topics, topic.title)       # the listener's own rule
+                route = match_topic(tg.topics, topic.title, _peer_id(entity))       # the listener's own rule
                 if route is None:
                     continue
                 found.add(route.name)
@@ -473,7 +483,7 @@ async def _telegram_report(config: AppConfig, report: _Report, client_factory: C
                     {True: "açık konu; üyeler yazabilir", False: "açık konu, ama grupta üyelerin yazması kapalı",
                      None: "açık konu; üyelerin yazma izni okunamadı"}[group]))
             more = int(getattr(result, "count", 0) or 0) > len(getattr(result, "topics", None) or [])
-            for route in tg.topics:
+            for route in routes_of_chat(tg.topics, _peer_id(entity)):
                 if route.name not in found:
                     text = (f"'{route.name}' rotasına uyan bir konu " + ("ilk 100 konu arasında" if more else "grupta")
                             + f" bulunamadı (aranan: {', '.join(route.title_contains)})")

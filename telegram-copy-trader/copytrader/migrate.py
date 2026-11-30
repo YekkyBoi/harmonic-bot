@@ -360,7 +360,7 @@ def _ess_changes(raw: dict[str, Any], config: AppConfig, planned: list[Change], 
                           "arkadaşınızın grup kopyasına girmez",
                           lambda c: any(a.name == ESS_ACCOUNT for a in c.telegram.extra_accounts)))
     for route in ESS_ROUTES:
-        changes.append(Change(("telegram",), "topics", dict(route),
+        changes.append(Change(("telegram",), "topics", {**route, "chats": [chat]},
                               f"{route['name']} konusu: '{route['title_contains'][0]}' → ess",
                               lambda c, n=route["name"]: any(t.name == n for t in c.telegram.topics), op="append"))
     if not _loads_with(_apply_to_data(raw, [*planned, *changes]), env, ESS_ENV):

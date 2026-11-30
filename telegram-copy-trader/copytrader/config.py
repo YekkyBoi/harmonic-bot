@@ -79,6 +79,9 @@ class TopicRoute(_Base):
     title_contains: list[str] = Field(min_length=1)  # topic matches if its title contains ANY of these (Turkish-insensitive)
     brokers: list[str] = Field(default_factory=list)  # broker names to trade this topic on; empty = all enabled brokers
     kind: Literal["crypto", "fx", "any"] = "any"  # hint for reading symbols (fx: "EUR" means EURUSD)
+    # Only topics of these source chats (group ids); empty = every source chat that no route lists (a second group's
+    # route never takes a KLAN topic, and the KLAN routes never take that group's topics, whatever their titles).
+    chats: list[int] = Field(default_factory=list)
     # Per-route overrides of the global risk.* values (percent of price). Unset: kind "fx" uses the FX defaults
     # below (a crypto-sized 0.5% is ~54 pips on EURUSD), kind "any" the FX defaults for a forex / CFD signal
     # (currency pair, metal, index: parsing.symbols.fx_like) and the global values for the rest, kind "crypto"
@@ -161,14 +164,26 @@ def effective_risk(risk: "RiskConfig", route: "TopicRoute | None", *, base: str 
     return risk.model_copy(update=update)
 
 
-def match_topic(routes: list[TopicRoute], title: str | None) -> TopicRoute | None:
-    """First route whose title_contains matches ``title`` (None if no title or no match). A part matches when
+def routes_of_chat(routes: list[TopicRoute], chat_id: int | None) -> list[TopicRoute]:
+    """The routes a topic of ``chat_id`` may take: those that list it in ``chats``, and those without ``chats`` when no
+    route lists it. ``chat_id`` None: every route."""
+    if chat_id is None:
+        return list(routes)
+    claimed = {c for r in routes for c in r.chats}
+    if chat_id in claimed:
+        return [r for r in routes if chat_id in r.chats]
+    return [r for r in routes if not r.chats]
+
+
+def match_topic(routes: list[TopicRoute], title: str | None, chat_id: int | None = None) -> TopicRoute | None:
+    """First route whose title_contains matches ``title`` (None if no title or no match), among the routes of
+    ``chat_id`` (:func:`routes_of_chat`; None: every route). A part matches when
     the title contains it on the Turkish key (:func:`fold_tr`) or on the ASCII key (:func:`fold_ascii`): a
     topic created from a keyboard without Turkish letters ("Aralik Ayi Kripto Islemleri") is still followed."""
     if not title:
         return None
     key, plain = fold_tr(title), fold_ascii(title)
-    for route in routes:
+    for route in routes_of_chat(routes, chat_id):
         if any(fold_tr(part) in key or fold_ascii(part) in plain for part in route.title_contains if part.strip()):
             return route
     return None

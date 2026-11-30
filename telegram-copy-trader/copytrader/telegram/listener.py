@@ -67,7 +67,7 @@ from telethon.sessions import StringSession
 from telethon.tl import types
 
 from .. import __version__
-from ..config import TelegramConfig, match_topic
+from ..config import TelegramConfig, match_topic, routes_of_chat
 from ..interfaces import Storage
 from ..models import Severity, StoredMessage, TradeStatus
 from .formatting import esc
@@ -1156,7 +1156,7 @@ class TelegramListener:
         title = await self._topic_title(chat_id, topic_id or GENERAL_TOPIC_ID, patient=filtering)
         if title is None and topic_id is None:
             title = GENERAL_TOPIC_TITLE
-        if filtering and match_topic(self._config.topics, title) is None:
+        if filtering and match_topic(self._config.topics, title, chat_id) is None:
             log.debug("Ignoring %s/%s: topic %s %r is not followed", chat_id, message.id, topic_id, title)
             return TopicRef(False, topic_id, title)
         return TopicRef(True, topic_id, title)
@@ -1264,7 +1264,7 @@ class TelegramListener:
         self._topic_failures.pop(key, None)
         if changed and title is not None:
             if self._config.topics:
-                route = match_topic(self._config.topics, title)
+                route = match_topic(self._config.topics, title, chat_id)
                 verdict = f"followed (route '{route.name}')" if route else "ignored"
                 log.info("Forum %s topic %s %r: %s", chat_id, topic_id, title, verdict)
                 if topic_id != GENERAL_TOPIC_ID:
@@ -1303,7 +1303,7 @@ class TelegramListener:
                 await self._db.set_state(state_key, known)
             except Exception as exc:
                 log.warning("Could not store the known topics of %s: %s", chat_id, exc)
-        route_of = lambda title: match_topic(self._config.topics, title)   # noqa: E731
+        route_of = lambda title: match_topic(self._config.topics, title, chat_id)   # noqa: E731
         if first_time and listing:
             followed = [f"'{esc(t)}' ({esc(route_of(t).name)})" for t, _ in new if route_of(t)]   # type: ignore[union-attr]
             ignored = [f"'{esc(t)}'" for t, _ in new if not route_of(t)]
@@ -1373,7 +1373,7 @@ class TelegramListener:
                 self._topic_listing = False
             await self._announce_topics(chat_id, listing=True)
             titles = [t for (cid, _), t in self._topic_titles.items() if cid == chat_id and t]
-            for route in self._config.topics:
+            for route in routes_of_chat(self._config.topics, chat_id):
                 if not any(match_topic([route], t) for t in titles):
                     log.warning("No topic of forum %s matches telegram.topics '%s' %s yet; it is followed once "
                                 "such a topic exists", chat_id, route.name, route.title_contains)
@@ -1623,7 +1623,8 @@ class TelegramListener:
 
     def _resume_followed(self, msg: StoredMessage) -> bool:
         """Stored rows of a filtered forum without a matching title (e.g. stored before topic support) stay put."""
-        return not self._filtering(msg.chat_id) or match_topic(self._config.topics, msg.topic_title) is not None
+        return (not self._filtering(msg.chat_id)
+                or match_topic(self._config.topics, msg.topic_title, msg.chat_id) is not None)
 
     async def _resume_unprocessed(self, skipped: list[SkippedMessage] | None = None) -> None:
         """Re-trigger recent stored messages whose debounce never fired (crash / restart).

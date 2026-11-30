@@ -682,6 +682,7 @@ async def serve(app: App, stop: asyncio.Event | None = None, *, stop_file: Path 
     stop_task: asyncio.Task[Any] | None = None
     early_start: asyncio.Task[Any] | None = None
     extras_running: list[asyncio.Task[Any]] = []
+    extra_starts: list[tuple[str, Any, asyncio.Task[Any]]] | None = None
     failure: BaseException | None = None
     try:
         await app.db.open()
@@ -712,6 +713,8 @@ async def serve(app: App, stop: asyncio.Event | None = None, *, stop_file: Path 
             # engine is ready.
             hold()
             early_start = asyncio.ensure_future(app.listener.start())
+            # (the owner's other Telegram accounts start alongside it, their batches held the same way)
+            extra_starts = _begin_extra_listeners(app)
             await app.engine.start()
             await early_start
             release()
@@ -724,7 +727,8 @@ async def serve(app: App, stop: asyncio.Event | None = None, *, stop_file: Path 
                 app.karne.start()             # (the weekly report card's schedule: a task of its own, returns at once)
             except Exception:      # noqa: BLE001 - never a reason not to trade
                 logger.exception("Report card (karne) schedule could not be started; the bot runs without it")
-        extras_running = await _start_extra_listeners(app)
+        extras_running = await _finish_extra_listeners(app, extra_starts if extra_starts is not None
+                                                       else _begin_extra_listeners(app))
         listen_task = asyncio.ensure_future(app.listener.run_until_disconnected())
         stop_task = asyncio.ensure_future(stop.wait())
         done, _ = await asyncio.wait({listen_task, stop_task}, return_when=asyncio.FIRST_COMPLETED)
@@ -765,10 +769,11 @@ async def serve(app: App, stop: asyncio.Event | None = None, *, stop_file: Path 
             await _safe(app.listener.stop())
             for _name, extra in app.extra_listeners:
                 await _safe(extra.stop())
-            for task in extras_running:
+            for task in [*extras_running, *(t for _n, _e, t in extra_starts or [])]:
                 task.cancel()
-            if extras_running:
-                await asyncio.gather(*extras_running, return_exceptions=True)
+            if extras_running or extra_starts:
+                await asyncio.gather(*extras_running, *(t for _n, _e, t in extra_starts or []),
+                                     return_exceptions=True)
             if listen_task is not None:
                 await asyncio.gather(listen_task, return_exceptions=True)
             # 3. The engine waits for running order flows (entry -> stop -> TPs, also those started by an owner
@@ -832,23 +837,43 @@ async def _close_db(db: Any) -> None:
 EXTRA_START_TIMEOUT_SEC = 90.0
 
 
-async def _start_extra_listeners(app: App) -> list[asyncio.Task[Any]]:
-    """Start the owner's other Telegram accounts' listeners (telegram.extra_accounts) after the main one. One that
-    cannot start (not logged in, no network...) or stops later is told to the owner; the bot runs on without it - it
-    is never a reason to stop trading the main account's groups. Returns their running tasks."""
-    tasks: list[asyncio.Task[Any]] = []
+def _begin_extra_listeners(app: App) -> list[tuple[str, Any, asyncio.Task[Any]]]:
+    """Start the owner's other Telegram accounts' listeners (telegram.extra_accounts) in tasks of their own, their
+    batches held until :func:`_finish_extra_listeners` (as the main listener's while the brokers connect)."""
+    started: list[tuple[str, Any, asyncio.Task[Any]]] = []
     for name, extra in app.extra_listeners:
+        hold = getattr(extra, "hold_batches", None)
+        if callable(hold):
+            hold()
+        task = asyncio.ensure_future(asyncio.wait_for(extra.start(), EXTRA_START_TIMEOUT_SEC))
+        task.set_name(f"copytrader-extra-start-{name}")
+        started.append((name, extra, task))
+    return started
+
+
+async def _finish_extra_listeners(app: App, started: list[tuple[str, Any, asyncio.Task[Any]]]
+                                  ) -> list[asyncio.Task[Any]]:
+    """Wait for the extra listeners' starts, release their batches and run them. One that could not start (not
+    logged in, no network...) or stops later is told to the owner; the bot runs on without it - it is never a reason
+    to stop trading the main account's groups. Returns their running tasks."""
+    tasks: list[asyncio.Task[Any]] = []
+    for name, extra, start in started:
         try:
-            await asyncio.wait_for(extra.start(), EXTRA_START_TIMEOUT_SEC)
+            await start
         except asyncio.CancelledError:
-            raise
+            if not start.cancelled():
+                raise
+            continue
         except BaseException as exc:  # noqa: BLE001 - told, never fatal
             logger.error("Extra Telegram account %s could not start: %s", name, exc)
             await _safe(app.notifier.notify(
-                f"📵 '{_esc(name)}' Telegram hesabı bağlanamadı (<code>{_esc(exc)}</code>); o hesabın grupları "
-                "okunmuyor, bot diğer gruplarla çalışmaya devam ediyor.", Severity.ERROR))
+                f"📵 '{_esc(name)}' Telegram hesabı bağlanamadı (<code>{_esc(exc) or type(exc).__name__}</code>); o "
+                "hesabın grupları okunmuyor, bot diğer gruplarla çalışmaya devam ediyor.", Severity.ERROR))
             await _safe(extra.stop())
             continue
+        release = getattr(extra, "release_batches", None)
+        if callable(release):
+            release()
         logger.info("Extra Telegram account %s listening", name)
         task = asyncio.ensure_future(extra.run_until_disconnected())
         task.set_name(f"copytrader-extra-listener-{name}")
@@ -863,6 +888,11 @@ async def _start_extra_listeners(app: App) -> list[asyncio.Task[Any]]:
         task.add_done_callback(ended)
         tasks.append(task)
     return tasks
+
+
+async def _start_extra_listeners(app: App) -> list[asyncio.Task[Any]]:
+    """:func:`_begin_extra_listeners` and :func:`_finish_extra_listeners` at once."""
+    return await _finish_extra_listeners(app, _begin_extra_listeners(app))
 
 
 async def _safe(awaitable: Any) -> None:

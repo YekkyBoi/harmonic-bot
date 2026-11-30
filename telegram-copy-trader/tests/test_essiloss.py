@@ -72,6 +72,7 @@ def test_migrate_adds_the_account_the_group_and_its_two_topics_once(tmp_path: Pa
     routes = {t["name"]: (t["title_contains"], t["brokers"], t["kind"]) for t in tg["topics"]}
     assert routes["ess-kripto"] == (["Ess-crypto-charts"], ["ess"], "crypto")
     assert routes["ess-fx"] == (["Ess-forex-charts"], ["ess"], "fx")
+    assert all(t["chats"] == [int(CHAT)] for t in tg["topics"] if t["name"].startswith("ess-"))
     assert routes["kripto"][1] == ["binance", "breakout", "tickmill"] and routes["fx"][1] == ["fx", "tickmill"]
     # the bot loads it
     for name, value in ESS_ENV.items():
@@ -85,11 +86,17 @@ def test_migrate_adds_the_account_the_group_and_its_two_topics_once(tmp_path: Pa
     assert extra.source_chats == [int(CHAT)] and extra.session_path.endswith("telegram_essiloss")
     # which topic goes where: only the two chart topics, only to ess; the KLAN topics as before
     topics = cfg.telegram.topics
-    assert match_topic(topics, "Ess-crypto-charts").brokers == ["ess"]
-    assert match_topic(topics, "Ess-forex-charts").brokers == ["ess"]
+    ess_chat = int(CHAT)
+    assert match_topic(topics, "Ess-crypto-charts", ess_chat).brokers == ["ess"]
+    assert match_topic(topics, "Ess-forex-charts", ess_chat).brokers == ["ess"]
     for other in ("Genel Sohbet", "Duyurular", "Feedback", "Eğitici-İçerikler"):
-        assert match_topic(topics, other) is None
-    assert match_topic(topics, "Aralık Ayı Kripto İşlemleri").name == "kripto"
+        assert match_topic(topics, other, ess_chat) is None
+    # each group's routes only: whatever a topic is called, it never reaches the other group's accounts
+    assert match_topic(topics, "Essiloss Challenge", ess_chat) is None
+    assert match_topic(topics, "Aralık Ayı Kripto İşlemleri", ess_chat) is None
+    assert match_topic(topics, "Ess-crypto-charts", KLAN) is None
+    assert match_topic(topics, "Aralık Ayı Kripto İşlemleri", KLAN).name == "kripto"
+    assert match_topic(topics, "Kasım Challenge 2", KLAN).name == "challenge2"
     # a second run changes nothing
     before = path.read_bytes()
     assert _migrate(path, ESS_ENV) == [] and path.read_bytes() == before
@@ -138,10 +145,6 @@ def test_the_friends_terminal_is_never_taken(tmp_path: Path, monkeypatch: pytest
     assert found == str(second) and why is None
     # the override wins
     assert migrate.ess_terminal(cfg, {"COPYTRADER_ESS_TERMINAL": str(second)}, roots=[])[0] == str(second)
-    # never the friend's, even when named
-    notes: list[str] = []
-    _migrate(path, ESS_ENV, notes=notes, ess=(str(friend), None))
-    # (the config's tickmill has no terminal_path in this replica: the pin / path check only sees configured ones)
 
 
 def test_a_mirror_with_chats_copies_only_those(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -229,3 +232,24 @@ def test_the_extra_accounts_listener_gets_its_own_session_and_groups(tmp_path: P
     assert main.tg.source_chats == [KLAN] and main.tg.session_path.endswith("telegram_user")
     assert extra.tg.source_chats == [int(CHAT)] and extra.tg.session_path.endswith("telegram_essiloss")
     assert extra.tg.extra_accounts == [] and [n for n, _ in built.extra_listeners] == ["essiloss"]
+
+
+async def test_an_engine_batch_of_the_second_group_takes_only_its_own_routes(tmp_path: Path,
+                                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    from copytrader.engine.orchestrator import Engine
+    from copytrader.models import StoredMessage
+    from datetime import datetime, timezone
+    path = _write(tmp_path, monkeypatch)
+    _migrate(path, ESS_ENV)
+    for name, value in ESS_ENV.items():
+        monkeypatch.setenv(name, value)
+    cfg = load_config(path)
+    eng = Engine.__new__(Engine)
+    eng.config = cfg
+
+    def batch(chat: int, title: str) -> list[StoredMessage]:
+        return [StoredMessage(chat_id=chat, message_id=1, sender_id=1, sender_name="x",
+                              date=datetime.now(timezone.utc), text="", topic_id=5, topic_title=title)]
+    assert eng._route_of(batch(int(CHAT), "Ess-forex-charts"))[0].name == "ess-fx"
+    assert eng._route_of(batch(int(CHAT), "Kasım Challenge 2"))[0] is None
+    assert eng._route_of(batch(KLAN, "Kasım Challenge 2"))[0].name == "challenge2"
