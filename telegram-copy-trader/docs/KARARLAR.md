@@ -32,6 +32,8 @@ Gizli bilgiler (API anahtarları, şifreler, Telegram oturumu, hesap numaraları
 
 ## 3. Hesaplar
 
+> **13.12 kararı: bot yalnızca Binance ile çalışır.** Sahibinin sözü: "Botu komple değiştiriyoruz sadece kripto işlemlerini binanceda alacak diğer bütün borsaları sil iptal et". fx, fx2, tickmill, vantage ve breakout hesapları kaldırıldı (önce açık işlemleri `/pozkapat` ile kapatıldı); yalnızca `kripto` konusu okunur, sinyaller yalnızca `binance`'e gider. Kripto konusundan gelen altın/forex de Binance'te varsa (ör. XAUUSDT) açılır. Aşağıdaki diğer hesaplarla ilgili maddeler geçmiş kayıttır.
+
 | Hesap (config adı) | Ne | 1R | Notlar |
 |---|---|---|---|
 | `binance` | Binance vadeli (ccxt) | 25 USD | Günlük zarar freni yok (0). Ters yönlü işlem açılmaz (no_hedge). |
