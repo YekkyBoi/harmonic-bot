@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Yekta Quant V2 · Sanal</title>
+<style>
+body{font:14px system-ui,sans-serif;margin:0;padding:16px;background:#0f1720;color:#e6edf3}
+h1{font-size:18px;margin:0 0 4px}.muted{color:#8b98a5}.warn{background:#3a2a10;color:#f5c26b;padding:8px 12px;border-radius:6px;margin:12px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin:12px 0}
+.card{background:#16202b;border-radius:8px;padding:10px}.big{font-size:20px;font-weight:600}
+.pos{color:#3fb950}.neg{color:#f85149}table{width:100%;border-collapse:collapse;margin:8px 0 20px}
+td,th{padding:5px 6px;border-bottom:1px solid #243140;text-align:left;font-variant-numeric:tabular-nums}th{color:#8b98a5;font-weight:500}
+</style></head><body>
+<h1>Yekta Quant V2</h1><div class="muted" id="meta">yükleniyor…</div>
+<div class="warn">SANAL hesap. Gerçek emir gönderilmez. Geçmiş testte (2025–2026) bu model zarar etti; kârlılık kanıtlanmadı.</div>
+<div class="grid" id="books"></div>
+<h3>Açık pozisyonlar</h3><table id="pos"></table>
+<h3>Son işlemler</h3><table id="log"></table>
+<script>
+const f=(x,d=2)=>x==null?'–':Number(x).toLocaleString('tr-TR',{minimumFractionDigits:d,maximumFractionDigits:d});
+const ts=t=>new Date(t*1000).toLocaleString('tr-TR');const cls=x=>x>=0?'pos':'neg';
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function load(){try{const d=await (await fetch('/v2/status')).json();
+document.getElementById('meta').textContent=(d.paused?'⛔ ACİL DURDURMA · ':'')+'Son 4s mum: '+(d.lastBar?ts(d.lastBar):'–')+' · Öğrenme örneği: '+d.samples+' · Güncelleme: '+new Date().toLocaleTimeString('tr-TR');
+document.getElementById('books').innerHTML=d.books.map(b=>`<div class="card"><div class="muted">${esc(b.name)}${b.halt?' · ⛔ '+esc(b.halt):''}</div><div class="big ${cls(b.net-10000)}">${f(b.net)} USDT</div><div class="muted">${f((b.net/10000-1)*100)}% · nakit ${f(b.cash)} · düşüş ${f(b.dd*100)}% · ${b.closed} işlem · PF ${f(b.profitFactor)}</div></div>`).join('');
+const P=d.books.flatMap(b=>b.positions.map(p=>({...p,book:b.name})));
+document.getElementById('pos').innerHTML='<tr><th>Model</th><th>Parite</th><th>Giriş</th><th>Anlık</th><th>Stop</th><th>Hedef</th><th>Tutar</th><th>K/Z</th><th>Neden</th></tr>'+(P.map(p=>`<tr><td>${esc(p.book)}</td><td>${esc(p.s)}</td><td>${f(p.fill,6)}</td><td>${f(p.bid,6)}</td><td>${f(p.stop,6)}</td><td>${f(p.target,6)}</td><td>${f(p.cost)}</td><td class="${cls(p.pnl)}">${f(p.pnl)}</td><td>${esc(p.why)}</td></tr>`).join('')||'<tr><td colspan=9 class=muted>Açık pozisyon yok</td></tr>');
+const L=d.books.flatMap(b=>b.log.map(e=>({...e,book:b.name}))).sort((a,b)=>b.t-a.t).slice(0,40);
+document.getElementById('log').innerHTML='<tr><th>Zaman</th><th>Model</th><th>Yön</th><th>Parite</th><th>Fiyat</th><th>K/Z</th><th>Neden</th></tr>'+(L.map(e=>`<tr><td>${ts(e.t)}</td><td>${esc(e.book)}</td><td>${esc(e.side)}</td><td>${esc(e.s)}</td><td>${f(e.fill,6)}</td><td class="${e.pnl==null?'':cls(e.pnl)}">${e.pnl==null?'':f(e.pnl)}</td><td>${esc(e.why)}</td></tr>`).join('')||'<tr><td colspan=7 class=muted>Henüz işlem yok</td></tr>');
+}catch(e){document.getElementById('meta').textContent='Bağlantı hatası: '+e}}
+load();setInterval(load,5000);
+</script></body></html>
