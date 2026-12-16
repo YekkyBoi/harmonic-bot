@@ -2,7 +2,7 @@ from flask import Flask, request, jsonify
 import requests
 import os
 
-from quant import live
+from quant import live, xsmom_live
 
 app = Flask(__name__)
 
@@ -64,7 +64,9 @@ def _admin():
 
 @app.route("/v2/status", methods=["GET"])
 def v2_status():
-    return jsonify(live.status()), 200
+    data = live.status()
+    data["xsmom"] = xsmom_live.status()
+    return jsonify(data), 200
 
 @app.route("/v2", methods=["GET"])
 def v2_page():
@@ -75,11 +77,11 @@ def v2_admin(action):
     if not _admin():
         return jsonify({"error": "yetkisiz"}), 403
     if action == "pause":
-        events = live.set_paused(True)
+        events = live.set_paused(True) + xsmom_live.set_paused(True)
     elif action == "resume":
-        events = live.set_paused(False)
+        events = live.set_paused(False) + xsmom_live.set_paused(False)
     elif action == "tick":
-        events = live.tick()
+        events = xsmom_live.tick() + live.tick()
     else:
         return jsonify({"error": "bilinmeyen işlem"}), 404
     return jsonify({"status": "ok", "events": len(events)}), 200

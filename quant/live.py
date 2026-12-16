@@ -125,11 +125,13 @@ def status():
 
 
 def loop():
+    from . import xsmom_live
     while True:
-        try:
-            tick()
-        except Exception as e:
-            log.exception("tick hatası: %s", e)
+        for fn in (xsmom_live.tick, tick):
+            try:
+                fn()
+            except Exception as e:
+                log.exception("tick hatası: %s", e)
         time.sleep(TICK_SECONDS)
 
 
